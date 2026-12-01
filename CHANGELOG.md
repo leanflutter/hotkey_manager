@@ -1,3 +1,7 @@
+## 0.4.2
+
+- Require nativeapi and cnativeapi 0.6.3 or later.
+
 ## 0.4.1
 
 - Require nativeapi and cnativeapi 0.6.2 or later.
