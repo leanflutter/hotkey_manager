@@ -170,6 +170,94 @@ void main() {
     },
   );
 
+  testWidgets(
+    'recorder captures Space and Modifier+Space without activating buttons in the same dialog',
+    (tester) async {
+      final recorded = <hotkey.HotKey>[];
+      var buttonClicks = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                ElevatedButton(
+                  onPressed: () => buttonClicks++,
+                  child: const Text('Confirm'),
+                ),
+                hotkey.HotKeyRecorder(onHotKeyRecorded: recorded.add),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(buttonClicks, 0);
+      expect(recorded.last.key, PhysicalKeyboardKey.space);
+      expect(recorded.last.modifiers, isEmpty);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(buttonClicks, 0);
+      expect(recorded.last.key, PhysicalKeyboardKey.space);
+      expect(recorded.last.modifiers, [hotkey.HotKeyModifier.control]);
+    },
+  );
+
+  testWidgets(
+    'recorder claims focus from an already-focused button so Space is not hijacked',
+    (tester) async {
+      final recorded = <hotkey.HotKey>[];
+      var buttonClicks = 0;
+      var showRecorder = false;
+      final buttonFocus = FocusNode();
+      addTearDown(buttonFocus.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) => Scaffold(
+              body: Column(
+                children: [
+                  ElevatedButton(
+                    focusNode: buttonFocus,
+                    onPressed: () => setState(() {
+                      buttonClicks++;
+                      showRecorder = true;
+                    }),
+                    child: const Text('Record'),
+                  ),
+                  if (showRecorder)
+                    hotkey.HotKeyRecorder(
+                      onHotKeyRecorded: recorded.add,
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      buttonFocus.requestFocus();
+      await tester.pump();
+      await tester.tap(find.text('Record'));
+      await tester.pumpAndSettle();
+      expect(buttonClicks, 1);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(buttonClicks, 1);
+      expect(recorded.last.key, PhysicalKeyboardKey.space);
+      expect(recorded.last.modifiers, isEmpty);
+    },
+  );
+
   for (final brightness in Brightness.values) {
     testWidgets('virtual view renders the hotkey in $brightness mode', (
       tester,
