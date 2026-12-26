@@ -30,6 +30,9 @@ abstract interface class NativeRegistrationEvents {
 
 class NativeSystemHotKeyBackend extends SystemHotKeyBackend {
   static const _ownerPrefix = 'hotkey_manager:';
+  // Reset automatically on every Flutter hot restart because static Dart
+  // fields belong to the isolate while nativeapi's ShortcutManager survives.
+  static bool _reclaimedPreviousIsolate = false;
   NativeSystemHotKeyBackend({nativeapi.ShortcutManager? manager})
     : _manager = manager ?? nativeapi.ShortcutManager.instance;
   final nativeapi.ShortcutManager _manager;
@@ -39,9 +42,46 @@ class NativeSystemHotKeyBackend extends SystemHotKeyBackend {
   bool _starting = false;
   nativeapi.ListenerId? _listenerId;
 
+  bool _isOwnedByPackage(nativeapi.Shortcut shortcut) =>
+      (shortcut.registrationKey?.startsWith(_ownerPrefix) ?? false) ||
+      (shortcut.description?.startsWith(_ownerPrefix) ?? false);
+
+  void _reclaimPreviousIsolateIfNeeded() {
+    if (kIsWeb || _reclaimedPreviousIsolate) return;
+    if (!identical(_manager, nativeapi.ShortcutManager.instance)) return;
+    _reclaimedPreviousIsolate = true;
+    _manager.cancelPendingRegistrations(_ownerPrefix);
+    for (final shortcut in _manager.getAll()) {
+      try {
+        if (!_shortcuts.containsKey(shortcut.id) && _isOwnedByPackage(shortcut)) {
+          _manager.unregisterWithId(shortcut.id);
+        }
+      } finally {
+        shortcut.dispose();
+      }
+    }
+  }
+
+  void _reclaimStaleAccelerator(String accelerator) {
+    if (kIsWeb) return;
+    for (final existing in _manager.getAll()) {
+      try {
+        if (!_shortcuts.containsKey(existing.id) &&
+            existing.accelerator == accelerator &&
+            _isOwnedByPackage(existing)) {
+          _manager.unregisterWithId(existing.id);
+        }
+      } finally {
+        existing.dispose();
+      }
+    }
+  }
+
   @override
   FutureOr<int> register(HotKey hotKey) {
     final accelerator = hotKeyAccelerator(hotKey);
+    _reclaimPreviousIsolateIfNeeded();
+    _reclaimStaleAccelerator(accelerator);
     _listenerId ??= _manager.addListener(_onEvent);
     // Subscribe through the async event API: the native platform callback can
     // run on a UI thread other than the Dart isolate's thread.
@@ -229,12 +269,14 @@ class NativeSystemHotKeyBackend extends SystemHotKeyBackend {
     if (kIsWeb) return;
     // The native singleton survives a Flutter hot restart. Reclaim this
     // package's registrations from the previous isolate as well.
+    if (identical(_manager, nativeapi.ShortcutManager.instance)) {
+      _reclaimedPreviousIsolate = true;
+    }
     _manager.cancelPendingRegistrations(_ownerPrefix);
     var failed = false;
     for (final shortcut in _manager.getAll()) {
       try {
-        if ((shortcut.registrationKey?.startsWith(_ownerPrefix) ?? false) ||
-            (shortcut.description?.startsWith(_ownerPrefix) ?? false)) {
+        if (_isOwnedByPackage(shortcut)) {
           if (!_manager.unregisterWithId(shortcut.id)) failed = true;
         }
       } finally {
