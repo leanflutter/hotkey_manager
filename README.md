@@ -83,14 +83,17 @@ is disposed; disposing the handle alone does not remove the native registration.
 The existing `HotKeyManager`, `HotKey`, `HotKeyRecorder`, `HotKeyVirtualView`,
 `GlobalShortcuts` and `CallbackGlobalShortcuts` remain available from the original
 `package:hotkey_manager/hotkey_manager.dart` import, and from `package:hotkey_manager/legacy.dart`. Old hotkey JSON is supported.
-Ordinary in-app shortcuts use Flutter's `HardwareKeyboard`; macOS media keys
-use nativeapi. Both support down and up events. System key-up events are available on macOS and
-Wayland Portal providers that send release notifications; Windows and X11 report
-system key-down only. Fn is supported on macOS;
+Ordinary in-app shortcuts use Flutter's `HardwareKeyboard`; macOS auxiliary-control
+media keys are routed through nativeapi and are rejected by published
+Carbon-only `nativeapi`/`cnativeapi` 0.6.4 (see [macOS media keys](#macos-media-keys)).
+Supported shortcuts deliver down and up events on macOS and on Wayland Portal
+providers that send release notifications; Windows and X11 report system
+key-down only. Fn is supported on macOS;
 CapsLock is supported on macOS and X11. Windows retains the old behavior of
 ignoring Fn/CapsLock, and Linux ignores Fn. Unmapped system keys throw
-`PlatformException`. The original platform keycodes preserve media, international
-and keypad keys, and Windows system shortcuts retain native automatic repetition.
+`PlatformException`. The original platform keycodes preserve international,
+keypad, Windows/Linux media, and macOS Carbon global volume keys, and Windows
+system shortcuts retain native automatic repetition.
 Linux uses X11 (including XWayland) or the GlobalShortcuts Portal on native
 Wayland. An explicitly X11 GTK application retains the X11 path.
 
@@ -137,8 +140,10 @@ an application lifecycle policy rather than another hotkey scope.
 Always await registration and handle `PlatformException`: reserved or already
 owned combinations fail without replacing another application's shortcut.
 Unmodified keys such as Space are subject to the operating system's rules.
-Unmapped system keys report `unsupported_hotkey`; supported macOS media keys
-follow the permission rules above. System-reserved combinations
+Unmapped system keys report `unsupported_hotkey`; macOS auxiliary-control media
+keys fail with `PlatformException(code: 'register_failed')` on published
+Carbon-only `nativeapi`/`cnativeapi` 0.6.4 (see
+[macOS media keys](#macos-media-keys)). System-reserved combinations
 (such as the task switcher or Spotlight) must first be disabled or reassigned in
 the operating system; this package does not override those reservations.
 
@@ -250,20 +255,39 @@ HotKeyRecorder(
 
 ### macOS media keys
 
-`PhysicalKeyboardKey.mediaPlayPause` and its logical-key equivalent work with
-both `HotKeyScope.system` and `HotKeyScope.inapp`. Track next/previous, brightness
-and eject keys use macOS auxiliary-control events. In-app volume keys use the
-same AppKit transport; existing global volume shortcuts retain their Carbon
-keycodes and permission requirements. App-scope media callbacks use AppKit and do not need global
-input access. Native down/up callbacks preserve shared registrations and cleanup.
+> **Published `nativeapi` / `cnativeapi` 0.6.4 compatibility limitation:**
+> `nativeapi-core` commit `25ce363c` intentionally removed `CGEventTap` / `IOHID`
+> handling in favor of a Carbon-only macOS shortcut backend. As a result,
+> published `nativeapi` / `cnativeapi` **0.6.4** (resolved by `^0.6.3`) rejects
+> macOS auxiliary-control media registrations (such as `NativeMediaKey16`) in
+> production.
 
-System media shortcuts require macOS to authorize a Quartz event tap. The app's
-privacy permissions and sandbox configuration can restrict this API; failed
-registration reports `PlatformException` rather than terminating the app.
-Grant the app the required access in System Settings → Privacy & Security.
-If access is revoked, affected native global registrations are removed and can
-be registered again after access is restored. Ordinary Carbon shortcuts do not
-need this media tap.
+Behavior on macOS with published `nativeapi` / `cnativeapi` 0.6.4 depends on
+the key and scope:
+
+- **Global (`HotKeyScope.system`) media keys** (`mediaPlayPause` — physical or
+  logical — plus track next/previous, fast-forward/rewind, brightness, and
+  eject): routed to `nativeapi` as media tokens (e.g. `MediaPlayPause`), which
+  are unavailable in the Carbon-only backend and fail with
+  `PlatformException(code: 'register_failed')`.
+- **In-app (`HotKeyScope.inapp`) media keys and in-app volume keys**
+  (`mediaPlayPause`, track next/previous, fast-forward/rewind, brightness,
+  eject, and `audioVolumeUp` / `audioVolumeDown` / `audioVolumeMute`): macOS
+  auxiliary-control events do not enter Flutter's `HardwareKeyboard`, so
+  `hotkey_manager` routes them to `nativeapi` as `NativeMediaKey*` tokens
+  (e.g. `NativeMediaKey16` for Play/Pause, `NativeMediaKey0`/`1`/`7` for
+  volume). Published `0.6.4` rejects these registrations in production with
+  `PlatformException(code: 'register_failed')`.
+- **Global (`HotKeyScope.system`) volume keys** (`audioVolumeUp`,
+  `audioVolumeDown`, `audioVolumeMute`): retain their Carbon keycodes
+  (`NativeKey72`, `NativeKey73`, `NativeKey74`) and remain supported through
+  the Carbon backend, alongside ordinary Carbon shortcuts.
+
+Failed media registration throws `PlatformException` rather than terminating
+the app, leaves `registeredHotKeyList` and existing registrations intact with
+no leaked handlers or native listeners, and succeeds on retry if a `nativeapi`
+backend supporting macOS media keys is available. Ordinary non-media in-app
+shortcuts continue to use Flutter's `HardwareKeyboard`.
 
 ### Android and Chromebooks
 

@@ -46,11 +46,17 @@ python3 test_support/run_macos_media_probe.py
 ```
 
 This builds the release bundle, then uses its actual AOT Flutter engine and
-native asset in a console host without activating windows. The default run
-requires a real global media registration as well as in-app callbacks. It sends
-`NSEvent`s only to that process, and records native down/up delivery, sharing,
-repeat handling, transport-key aliases and cleanup. No OS keys are injected.
-Global tap access is controlled by macOS; CI can explicitly pass
-`--allow-unavailable-global`, which records denial separately and still requires
-in-app checks. Such a result does not certify global registration.
+native asset in a console host without activating windows. The probe exercises
+in-app (`NativeMediaKey*`) and global (`MediaPlayPause`) macOS media
+registrations, sending process-local `NSEvent`s and checking down/up delivery,
+sharing, repeat handling, transport-key aliases, and cleanup. No OS keys are
+injected.
+
+With published `nativeapi` / `cnativeapi` **0.6.4** (where `nativeapi-core`
+commit `25ce363c` removed `CGEventTap` / `IOHID` in favor of Carbon only), this
+AOT probe is expected to fail in production because `0.6.4` rejects
+`NativeMediaKey16` (both in-app and global auxiliary-control media keys fail,
+while global Carbon volume shortcuts remain on Carbon). Even with
+`--allow-unavailable-global`, in-app media checks are still required and catch
+this compatibility limitation.
 Logs and the structured report are in `build/compatibility_audit/macos-media/`.
