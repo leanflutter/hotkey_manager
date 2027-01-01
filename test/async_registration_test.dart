@@ -9,6 +9,7 @@ import 'package:hotkey_manager/src/native_hotkey_manager_platform.dart';
 import 'package:hotkey_manager/src/platform_system_hotkey_backend.dart';
 import 'package:hotkey_manager/src/system_hotkey_backend.dart';
 import 'package:nativeapi/nativeapi.dart' as native;
+import 'package:uni_platform/uni_platform.dart';
 
 // Models the asynchronous native contract, including synchronous/early events.
 // No D-Bus service, desktop, keyboard input or native reservation is needed.
@@ -19,6 +20,7 @@ class _Registry implements native.ShortcutManager {
   final listeners = <int, FutureOr<void> Function(native.ShortcutEvent)>{};
   final handles = <_Shortcut>[];
   void Function(int)? beforeReturn;
+  bool Function(native.ShortcutOptions)? shouldAccept;
   var nextId = 1;
   var accepted = true;
   var refuseUnregister = false;
@@ -41,7 +43,7 @@ class _Registry implements native.ShortcutManager {
 
   @override
   int requestRegistration(native.ShortcutOptions options, String key) {
-    if (!accepted) return 0;
+    if (!accepted || !(shouldAccept?.call(options) ?? true)) return 0;
     final id = nextId++;
     requests[id] = (options, key);
     pending.add(id);
@@ -552,31 +554,265 @@ void main() {
     },
   );
 
-  test('register reclaims stale hotkey_manager registration surviving a hot restart without prior unregisterAll', () async {
+  test(
+    'register reclaims stale hotkey_manager registration surviving a hot restart without prior unregisterAll',
+    () async {
+      final registry = _Registry();
+      registry.beforeReturn = (id) => registry.approve(id, notify: false);
+      final firstBackend = NativeSystemHotKeyBackend(manager: registry);
+      final firstManager = HotKeyManager.withBackend(firstBackend);
+      final spaceKey = HotKey(
+        identifier: 'play-pause',
+        key: PhysicalKeyboardKey.space,
+        scope: HotKeyScope.system,
+      );
+      await firstManager.register(spaceKey);
+      expect(registry.active, hasLength(1));
+      final staleId = registry.active.single;
+
+      // Simulate a Flutter hot restart: new backend/manager on the surviving
+      // native registry without calling unregisterAll() first.
+      final restartedBackend = NativeSystemHotKeyBackend(manager: registry);
+      final restartedManager = HotKeyManager.withBackend(restartedBackend);
+      try {
+        await restartedManager.register(spaceKey);
+        expect(registry.active, hasLength(1));
+        expect(registry.active.single, isNot(staleId));
+        expect(restartedManager.registeredHotKeyList, contains(spaceKey));
+      } finally {
+        await restartedManager.dispose();
+      }
+    },
+  );
+
+  test('macOS media failure keeps clean state and retries cleanly', () async {
+    final previousPlatform = HotKeyManagerPlatform.instance;
+    final previousOs = UniPlatform.operatingSystem;
+    UniPlatform.operatingSystem = 'macos';
     final registry = _Registry();
-    registry.beforeReturn = (id) => registry.approve(id, notify: false);
-    final firstBackend = NativeSystemHotKeyBackend(manager: registry);
-    final firstManager = HotKeyManager.withBackend(firstBackend);
-    final spaceKey = HotKey(
-      identifier: 'play-pause',
-      key: PhysicalKeyboardKey.space,
+
+    registry.shouldAccept = (options) {
+      final accelerator = options.accelerator ?? '';
+      final isMedia =
+          accelerator.contains('NativeMediaKey') ||
+          accelerator.contains('MediaPlayPause');
+      return !isMedia;
+    };
+    registry.beforeReturn = registry.approve;
+    HotKeyManagerPlatform.instance = NativeHotKeyManagerPlatform(
+      backend: NativeSystemHotKeyBackend(manager: registry),
+    );
+    final manager = HotKeyManager.withBackend(PlatformSystemHotKeyBackend());
+
+    final inAppPlayPause = HotKey(
+      identifier: 'media-play-inapp',
+      key: PhysicalKeyboardKey.mediaPlayPause,
+      scope: HotKeyScope.inapp,
+    );
+    final globalPlayPause = HotKey(
+      identifier: 'media-play-global',
+      key: PhysicalKeyboardKey.mediaPlayPause,
       scope: HotKeyScope.system,
     );
-    await firstManager.register(spaceKey);
-    expect(registry.active, hasLength(1));
-    final staleId = registry.active.single;
+    final inAppVolume = HotKey(
+      identifier: 'volume-up-inapp',
+      key: PhysicalKeyboardKey.audioVolumeUp,
+      scope: HotKeyScope.inapp,
+    );
+    final globalVolume = HotKey(
+      identifier: 'volume-up-global',
+      key: PhysicalKeyboardKey.audioVolumeUp,
+      scope: HotKeyScope.system,
+    );
 
-    // Simulate a Flutter hot restart: new backend/manager on the surviving
-    // native registry without calling unregisterAll() first.
-    final restartedBackend = NativeSystemHotKeyBackend(manager: registry);
-    final restartedManager = HotKeyManager.withBackend(restartedBackend);
+    var leakedDowns = 0;
+    var leakedUps = 0;
     try {
-      await restartedManager.register(spaceKey);
-      expect(registry.active, hasLength(1));
-      expect(registry.active.single, isNot(staleId));
-      expect(restartedManager.registeredHotKeyList, contains(spaceKey));
+      for (final entry in <(HotKey, String)>[
+        (inAppPlayPause, 'NativeMediaKey16'),
+        (globalPlayPause, 'MediaPlayPause'),
+        (inAppVolume, 'NativeMediaKey0'),
+      ]) {
+        await expectLater(
+          manager.register(
+            entry.$1,
+            keyDownHandler: (_) => leakedDowns++,
+            keyUpHandler: (_) => leakedUps++,
+          ),
+          throwsA(
+            isA<PlatformException>()
+                .having((e) => e.code, 'code', 'register_failed')
+                .having((e) => e.message, 'message', contains(entry.$2)),
+          ),
+        );
+      }
+
+      expect(manager.registeredHotKeyList, isEmpty);
+      expect(registry.active, isEmpty);
+      expect(registry.pending, isEmpty);
+      expect(registry.listeners, isEmpty);
+
+      // Failed in-app media registration must not leak into HardwareKeyboard.
+      HardwareKeyboard.instance.handleKeyEvent(
+        const KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.mediaPlayPause,
+          logicalKey: LogicalKeyboardKey.mediaPlayPause,
+          timeStamp: Duration.zero,
+        ),
+      );
+      HardwareKeyboard.instance.handleKeyEvent(
+        const KeyUpEvent(
+          physicalKey: PhysicalKeyboardKey.mediaPlayPause,
+          logicalKey: LogicalKeyboardKey.mediaPlayPause,
+          timeStamp: Duration.zero,
+        ),
+      );
+      expect(leakedDowns, 0);
+      expect(leakedUps, 0);
+
+      // Global volume keeps its Carbon keycode (NativeKey72) and succeeds on
+      // a Carbon-only backend, while a failed media replacement preserves it.
+      var volumeDowns = 0;
+      var volumeUps = 0;
+      await manager.register(
+        globalVolume,
+        keyDownHandler: (_) => volumeDowns++,
+        keyUpHandler: (_) => volumeUps++,
+      );
+      expect(manager.registeredHotKeyList, [globalVolume]);
+      final volumeId = registry.active.single;
+      expect(registry.requests[volumeId]!.$1.accelerator, 'NativeKey72');
+      expect(
+        registry.requests[volumeId]!.$1.scope,
+        native.ShortcutScope.global,
+      );
+      await expectLater(
+        manager.register(
+          HotKey(
+            identifier: globalVolume.identifier,
+            key: PhysicalKeyboardKey.mediaPlayPause,
+            scope: HotKeyScope.inapp,
+          ),
+          keyDownHandler: (_) => leakedDowns++,
+          keyUpHandler: (_) => leakedUps++,
+        ),
+        throwsA(
+          isA<PlatformException>()
+              .having((e) => e.code, 'code', 'register_failed')
+              .having(
+                (e) => e.message,
+                'message',
+                contains('NativeMediaKey16'),
+              ),
+        ),
+      );
+      expect(manager.registeredHotKeyList, [globalVolume]);
+      expect(registry.active, {volumeId});
+      registry.emit(
+        native.ShortcutActivatedEvent(
+          shortcutId: volumeId,
+          accelerator: 'NativeKey72',
+        ),
+      );
+      registry.emit(
+        native.ShortcutReleasedEvent(
+          shortcutId: volumeId,
+          accelerator: 'NativeKey72',
+        ),
+      );
+      expect(volumeDowns, 1);
+      expect(volumeUps, 1);
+      expect(leakedDowns, 0);
+      expect(leakedUps, 0);
+
+      await manager.unregisterAll();
+      expect(manager.registeredHotKeyList, isEmpty);
+      expect(registry.active, isEmpty);
+      expect(registry.pending, isEmpty);
+      expect(registry.listeners, isEmpty);
+      expect(registry.handles.every((h) => h.disposed), isTrue);
     } finally {
-      await restartedManager.dispose();
+      await manager.dispose();
+      HotKeyManagerPlatform.instance = previousPlatform;
+      UniPlatform.operatingSystem = previousOs;
+    }
+  });
+
+  test('async macOS media rejection cleans state before retry', () async {
+    final previousPlatform = HotKeyManagerPlatform.instance;
+    final previousOs = UniPlatform.operatingSystem;
+    UniPlatform.operatingSystem = 'macos';
+    final registry = _Registry();
+    HotKeyManagerPlatform.instance = NativeHotKeyManagerPlatform(
+      backend: NativeSystemHotKeyBackend(manager: registry),
+    );
+    final manager = HotKeyManager.withBackend(PlatformSystemHotKeyBackend());
+    final mediaKey = HotKey(
+      identifier: 'media-async-fail',
+      key: PhysicalKeyboardKey.mediaPlayPause,
+      scope: HotKeyScope.inapp,
+    );
+    var leakedDowns = 0;
+    var leakedUps = 0;
+    try {
+      final failed = manager.register(
+        mediaKey,
+        keyDownHandler: (_) => leakedDowns++,
+        keyUpHandler: (_) => leakedUps++,
+      );
+      final expectation = expectLater(
+        failed,
+        throwsA(
+          isA<PlatformException>()
+              .having((e) => e.code, 'code', 'register_failed')
+              .having((e) => e.message, 'message', 'Permission denied'),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      final rejectedId = registry.pending.single;
+      expect(registry.requests[rejectedId]!.$1.accelerator, 'NativeMediaKey16');
+      expect(
+        registry.requests[rejectedId]!.$1.scope,
+        native.ShortcutScope.application,
+      );
+      registry.reject(rejectedId);
+      await expectation;
+
+      expect(manager.registeredHotKeyList, isEmpty);
+      expect(registry.active, isEmpty);
+      expect(registry.pending, isEmpty);
+      expect(registry.listeners, isEmpty);
+
+      var retryDowns = 0;
+      final retry = manager.register(
+        mediaKey,
+        keyDownHandler: (_) => retryDowns++,
+      );
+      await Future<void>.delayed(Duration.zero);
+      final approvedId = registry.pending.single;
+      registry.approve(approvedId);
+      await retry;
+
+      expect(manager.registeredHotKeyList, [mediaKey]);
+      registry.emit(
+        native.ShortcutActivatedEvent(
+          shortcutId: approvedId,
+          accelerator: 'NativeMediaKey16',
+        ),
+      );
+      registry.emit(
+        native.ShortcutReleasedEvent(
+          shortcutId: approvedId,
+          accelerator: 'NativeMediaKey16',
+        ),
+      );
+      expect(retryDowns, 1);
+      expect(leakedDowns, 0);
+      expect(leakedUps, 0);
+    } finally {
+      await manager.dispose();
+      HotKeyManagerPlatform.instance = previousPlatform;
+      UniPlatform.operatingSystem = previousOs;
     }
   });
 }

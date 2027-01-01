@@ -55,12 +55,15 @@
 
 旧 `HotKeyManager`、`HotKey`、录制/展示组件及全局快捷键组件仍可从原入口导入，
 也可使用 `package:hotkey_manager/legacy.dart`，历史 JSON 格式继续兼容。
-普通应用内快捷键由 Flutter 处理，macOS 媒体键通过 nativeapi 处理，均支持按下和抬起事件。
+普通应用内快捷键由 Flutter 处理，支持按下和抬起事件；macOS 辅助控制媒体键经由
+nativeapi 路由，但已发布的纯 Carbon 版 `nativeapi`/`cnativeapi` 0.6.4 会在生产环境中
+拒绝此类注册（详见 [macOS 媒体键](#macos-媒体键)）。
 系统快捷键的抬起事件支持 macOS，以及发送释放通知的 Wayland Portal 提供方；
-Windows 和 X11 仅支持按下事件。macOS 系统媒体键需要操作系统授权。
+Windows 和 X11 仅支持按下事件。
 Android 仅支持应用内硬件键盘快捷键，系统级注册会明确返回错误。
 Fn 系统修饰键支持 macOS；CapsLock 支持 macOS 和 X11。Windows 保持旧版忽略
-Fn/CapsLock 的行为，Linux 忽略 Fn。旧平台键码继续覆盖媒体键、国际键和小键盘键；
+Fn/CapsLock 的行为，Linux 忽略 Fn。旧平台键码继续覆盖国际键、小键盘键、Windows/Linux
+媒体键以及 macOS 全局音量键（Carbon）；
 Windows 系统快捷键保留原生长按连发策略。无法映射的键位会抛出 `PlatformException`。
 Linux 支持 X11（含 XWayland），也支持通过 GlobalShortcuts Portal 注册原生 Wayland 快捷键。
 Wayland 请使用 `await hotKeyManager.register(...)` 等待桌面结果，最终组合键由桌面决定；注销、组件销毁和热重启清理
@@ -174,6 +177,23 @@ HotKeyRecorder(
 | register      | 注册一个系统/应用范围的热键。     | ✔️     | ✔️     | ✔️       |
 | unregister    | 取消注册一个系统/应用范围的热键。 | ✔️     | ✔️     | ✔️       |
 | unregisterAll | 取消注册全部系统/应用范围的热键。 | ✔️     | ✔️     | ✔️       |
+
+### macOS 媒体键
+
+> **已发布 `nativeapi` / `cnativeapi` 0.6.4 兼容性限制：**
+> `nativeapi-core` 提交 `25ce363c` 有意移除了 `CGEventTap` / `IOHID`，仅保留
+> Carbon 作为 macOS 快捷键后端。因此，已发布的 `nativeapi` / `cnativeapi` **0.6.4**
+> （满足 `^0.6.3` 约束）会在生产环境中拒绝 macOS 辅助控制媒体键注册（例如
+> `NativeMediaKey16`）。
+
+在已发布的 `nativeapi` / `cnativeapi` 0.6.4 下，macOS 的实际行为按作用域与按键类型区分：
+
+- **全局（`HotKeyScope.system`）媒体键**（物理/逻辑 `mediaPlayPause`，以及上一曲/下一曲、快进/快退、亮度、弹出键）：路由至 `nativeapi` 的媒体键标识（如 `MediaPlayPause`），纯 Carbon 后端不支持，注册会抛出 `PlatformException(code: 'register_failed')`。
+- **应用内（`HotKeyScope.inapp`）媒体键与应用内音量键**（上述媒体键以及 `audioVolumeUp` / `audioVolumeDown` / `audioVolumeMute`）：macOS 辅助控制事件不会进入 Flutter `HardwareKeyboard`，因此 `hotkey_manager` 会将其作为 `NativeMediaKey*`（如 Play/Pause 对应 `NativeMediaKey16`，音量键对应 `NativeMediaKey0`/`1`/`7`）交给 `nativeapi`；已发布的 `0.6.4` 会在生产环境中拒绝注册并抛出 `PlatformException(code: 'register_failed')`。
+- **全局（`HotKeyScope.system`）音量键**（`audioVolumeUp`、`audioVolumeDown`、`audioVolumeMute`）：保留原有 Carbon 键码（`NativeKey72`、`NativeKey73`、`NativeKey74`），与普通 Carbon 全局快捷键一样继续可用。
+
+媒体键注册失败时仅抛出 `PlatformException`，不会导致应用崩溃，也不会污染
+`registeredHotKeyList`、已有快捷键或泄漏回调/原生监听器；当后端重新支持 macOS 媒体键时可正常重试注册。普通非媒体应用内快捷键仍由 Flutter `HardwareKeyboard` 处理。
 
 ## 相关链接
 
