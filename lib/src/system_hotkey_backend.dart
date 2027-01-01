@@ -53,7 +53,8 @@ class NativeSystemHotKeyBackend extends SystemHotKeyBackend {
     _manager.cancelPendingRegistrations(_ownerPrefix);
     for (final shortcut in _manager.getAll()) {
       try {
-        if (!_shortcuts.containsKey(shortcut.id) && _isOwnedByPackage(shortcut)) {
+        if (!_shortcuts.containsKey(shortcut.id) &&
+            _isOwnedByPackage(shortcut)) {
           _manager.unregisterWithId(shortcut.id);
         }
       } finally {
