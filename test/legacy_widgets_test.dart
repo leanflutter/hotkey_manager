@@ -234,9 +234,7 @@ void main() {
                     child: const Text('Record'),
                   ),
                   if (showRecorder)
-                    hotkey.HotKeyRecorder(
-                      onHotKeyRecorded: recorded.add,
-                    ),
+                    hotkey.HotKeyRecorder(onHotKeyRecorded: recorded.add),
                 ],
               ),
             ),
