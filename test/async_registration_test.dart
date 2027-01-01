@@ -554,6 +554,37 @@ void main() {
     },
   );
 
+  test(
+    'register reclaims stale hotkey_manager registration surviving a hot restart without prior unregisterAll',
+    () async {
+      final registry = _Registry();
+      registry.beforeReturn = (id) => registry.approve(id, notify: false);
+      final firstBackend = NativeSystemHotKeyBackend(manager: registry);
+      final firstManager = HotKeyManager.withBackend(firstBackend);
+      final spaceKey = HotKey(
+        identifier: 'play-pause',
+        key: PhysicalKeyboardKey.space,
+        scope: HotKeyScope.system,
+      );
+      await firstManager.register(spaceKey);
+      expect(registry.active, hasLength(1));
+      final staleId = registry.active.single;
+
+      // Simulate a Flutter hot restart: new backend/manager on the surviving
+      // native registry without calling unregisterAll() first.
+      final restartedBackend = NativeSystemHotKeyBackend(manager: registry);
+      final restartedManager = HotKeyManager.withBackend(restartedBackend);
+      try {
+        await restartedManager.register(spaceKey);
+        expect(registry.active, hasLength(1));
+        expect(registry.active.single, isNot(staleId));
+        expect(restartedManager.registeredHotKeyList, contains(spaceKey));
+      } finally {
+        await restartedManager.dispose();
+      }
+    },
+  );
+
   test('macOS media failure keeps clean state and retries cleanly', () async {
     final previousPlatform = HotKeyManagerPlatform.instance;
     final previousOs = UniPlatform.operatingSystem;
